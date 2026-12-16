@@ -186,15 +186,14 @@
 
       if (isFullAccount()) {
         const uname = currentUser.user_metadata?.username || currentUser.email;
-        controls.innerHTML = `<span style="font-size:0.95rem; margin-right:8px;">Signed in as <strong>${escapeHtml(uname)}</strong>${isAdmin() ? ' <span class="badge admin">ADMIN</span>' : ''}</span><button class="secondary" onclick="handleLogout()">Log Out</button>`;
+        controls.innerHTML = `<span style="font-size:0.95rem; margin-right:8px;">Signed in as <strong>${escapeHtml(uname)}</strong>${isAdmin() ? ' <span class="badge admin">OWNER</span>' : ''}</span><button class="secondary small" style="margin-right:6px;" onclick="changeUsername()">Change Name</button><button class="secondary" onclick="handleLogout()">Log Out</button>`;
         guestBanner.classList.add('hidden');
         newPostBox.classList.remove('hidden');
         toggleAuthBox(false);
       } else {
         controls.innerHTML = `<button onclick="toggleAuthBox(true)">Log In / Sign Up</button>`;
         guestBanner.classList.remove('hidden');
-        newPostBox.classList.add('hidden');
-      }
+        ne
     }
 
     function toggleAuthBox(show) {
@@ -228,6 +227,26 @@
       const { data } = await sb.auth.signInAnonymously();
       currentUser = data?.user || null;
       updateAuthUI();
+    }
+      
+    async function changeUsername() {
+      if (!sb || !isFullAccount()) return;
+      const currentName = currentUser.user_metadata?.username || '';
+      const newName = prompt('Enter new display name:', currentName);
+      if (!newName || newName.trim().length < 2) return;
+      const cleanName = newName.trim().slice(0, 24);
+
+      const { data, error } = await sb.auth.updateUser({ data: { username: cleanName } });
+      if (error) { alert(error.message); return; }
+      currentUser = data.user;
+
+      await Promise.all([
+        sb.from('posts').update({ username: cleanName }).eq('user_id', currentUser.id),
+        sb.from('comments').update({ username: cleanName }).eq('user_id', currentUser.id)
+      ]);
+
+      updateAuthUI();
+      await loadData();
     }
 
     function toggleLinkRequirement() {
@@ -388,7 +407,7 @@
                        </select>`
                     : `<span class="badge ${p.status}">${p.status.toUpperCase()}</span>`
                   }
-                  <span>by <strong>${escapeHtml(p.username)}</strong></span>
+                  <span>by <strong>${escapeHtml(p.username)}</strong>${p.user_id === ADMIN_UID ? ' <span class="badge admin">OWNER</span>' : ''}</span>
                   <span>• ${new Date(p.created_at).toLocaleDateString()}</span>
                   ${canDelete ? `<button class="danger" onclick="deletePost('${p.id}')">Delete</button>` : ''}
                 </div>
