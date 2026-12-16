@@ -139,24 +139,34 @@
     let openThreads = new Set();
 
     async function init() {
-      const { data: { session } } = await sb.auth.getSession();
-      if (!session) {
-        const { data } = await sb.auth.signInAnonymously();
-        currentUser = data?.user || null;
-      } else {
-        currentUser = session.user;
-      }
+      try {
+        if (!window.supabase) {
+          throw new Error('Supabase JS script failed to load (jsdelivr might be blocked or offline).');
+        }
+        const { data: { session }, error: sessErr } = await sb.auth.getSession();
+        if (sessErr) throw sessErr;
 
-      sb.auth.onAuthStateChange((_event, session) => {
-        currentUser = session?.user || null;
+        if (!session) {
+          const { data, error: anonErr } = await sb.auth.signInAnonymously();
+          if (anonErr) throw anonErr;
+          currentUser = data?.user || null;
+        } else {
+          currentUser = session.user;
+        }
+
+        sb.auth.onAuthStateChange((_event, session) => {
+          currentUser = session?.user || null;
+          updateAuthUI();
+          renderFeed();
+        });
+
         updateAuthUI();
-        renderFeed();
-      });
-
-      updateAuthUI();
-      await loadData();
+        await loadData();
+      } catch (err) {
+        document.getElementById('feed').innerHTML =
+          `<div class="card" style="color:var(--red);"><strong>Error:</strong> ${escapeHtml(err.message || String(err))}</div>`;
+      }
     }
-
     function isFullAccount() {
       return currentUser && !currentUser.is_anonymous;
     }
