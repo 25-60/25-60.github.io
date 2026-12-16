@@ -126,6 +126,13 @@
   </div>
 
   <script>
+    window.onerror = function (msg, _src, line) {
+      const feed = document.getElementById('feed');
+      if (feed) {
+        feed.innerHTML = `<div class="card" style="color:var(--red);"><strong>Script Error (line ${line}):</strong> ${msg}</div>`;
+      }
+    };
+
     const SUPABASE_URL = 'https://tswgwisozetquylwswty.supabase.co';
     const SUPABASE_ANON_KEY = 'sb_publishable_1VHj7-r_vgT9PNyt2F3AEQ_t-shlnJi';
     const ADMIN_UID = '4bc936d2-ada2-409f-bb6a-c3a5c14ac4da';
@@ -193,7 +200,8 @@
       } else {
         controls.innerHTML = `<button onclick="toggleAuthBox(true)">Log In / Sign Up</button>`;
         guestBanner.classList.remove('hidden');
-        ne
+        newPostBox.classList.add('hidden');
+      }
     }
 
     function toggleAuthBox(show) {
@@ -228,7 +236,7 @@
       currentUser = data?.user || null;
       updateAuthUI();
     }
-      
+
     async function changeUsername() {
       if (!sb || !isFullAccount()) return;
       const currentName = currentUser.user_metadata?.username || '';
@@ -426,7 +434,7 @@
                       return `
                         <div class="comment-item">
                           <div style="display:flex; justify-content:space-between; color:var(--muted); font-size:0.82rem; margin-bottom:4px;">
-                            <span><strong>${escapeHtml(c.username)}</strong> • ${new Date(c.created_at).toLocaleDateString()}</span>
+                            <span><strong>${escapeHtml(c.username)}</strong>${c.user_id === ADMIN_UID ? ' <span class="badge admin">OWNER</span>' : ''} • ${new Date(c.created_at).toLocaleDateString()}</span>
                             ${canDelComment ? `<button class="danger" onclick="deleteComment('${c.id}')">X</button>` : ''}
                           </div>
                           <div>${escapeHtml(c.body)}</div>
