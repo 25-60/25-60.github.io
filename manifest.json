@@ -1,0 +1,9 @@
+{
+  "name": "25-60 Discussion",
+  "short_name": "25-60 Board",
+  "start_url": "/discussion.html",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#143817",
+  "theme_color": "#007BFF"
+}
