@@ -144,4 +144,231 @@
       border-color: var(--btn-blue);
     }
     .msg-body {
-      font-size: 0.95
+      font-size: 0.95rem;
+      line-height: 1.35;
+      white-space: pre-wrap;
+      color: var(--text);
+    }
+    form#chat-form {
+      display: flex;
+      gap: 8px;
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+    }
+    #msg-input {
+      flex: 1;
+      background: var(--subcard);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 2px;
+      padding: 9px 10px;
+      font-size: 0.95rem;
+      font-family: inherit;
+    }
+    #msg-input:focus {
+      outline: none;
+      border-color: var(--btn-blue);
+    }
+    .notice {
+      background: var(--card);
+      border: 1px solid var(--border);
+      padding: 12px 14px;
+      border-radius: 4px;
+      font-size: 0.95rem;
+      margin: auto 0;
+    }
+    .notice a { color: var(--btn-blue); font-weight: bold; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="top-nav">
+      <div class="nav-right">
+        <span class="badge" id="online-count">1 online</span>
+        <span style="font-weight: bold; font-size: 1rem;">Live Lounge</span>
+      </div>
+      <div class="nav-right">
+        <a class="button secondary" href="/discussion.html" style="text-decoration: none; padding: 6px 12px; border-radius: 2px;">← Feedback & Requests</a>
+      </div>
+    </div>
+
+    <div id="auth-gate" class="notice" style="display: none;">
+      You need to be signed in to use this. <a href="/discussion.html">Sign in on the main board first</a>.
+    </div>
+
+    <div class="card" id="chat-card">
+      <div id="messages"></div>
+      <form id="chat-form" autocomplete="off">
+        <input id="msg-input" type="text" maxlength="500" placeholder="Say something to the room..." required />
+        <button id="send-btn" type="submit">Send</button>
+      </form>
+    </div>
+  </div>
+
+  <script>
+    const SUPABASE_URL = 'https://tswgwisozetquylwswty.supabase.co';
+    const SUPABASE_ANON_KEY = 'sb_publishable_1VHj7-r_vgT9PNyt2F3AEQ_t-shlnJi';
+    const OWNER_UID = '4bc936d2-ada2-409f-bb6a-c3a5c14ac4da';
+
+    const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    const messagesEl = document.getElementById('messages');
+    const formEl = document.getElementById('chat-form');
+    const inputEl = document.getElementById('msg-input');
+    const sendBtn = document.getElementById('send-btn');
+    const authGateEl = document.getElementById('auth-gate');
+    const chatCardEl = document.getElementById('chat-card');
+    const onlineCountEl = document.getElementById('online-count');
+
+    let currentUser = null;
+    let currentUsername = 'User';
+    let lastSentAt = 0;
+
+    function formatTime(iso) {
+      return new Date(iso).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    }
+
+    function renderMessage(msg) {
+      if (document.getElementById(`msg-${msg.id}`)) return;
+
+      const isMine = currentUser && msg.user_id === currentUser.id;
+      const canDelete = isMine || (currentUser && currentUser.id === OWNER_UID);
+
+      const wrapper = document.createElement('div');
+      wrapper.id = `msg-${msg.id}`;
+      wrapper.className = `msg${isMine ? ' mine' : ''}`;
+
+      const meta = document.createElement('div');
+      meta.className = 'msg-meta';
+
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'username';
+      nameSpan.textContent = msg.username;
+      meta.appendChild(nameSpan);
+
+      if (msg.is_owner) {
+        const badge = document.createElement('span');
+        badge.className = 'badge admin';
+        badge.textContent = 'OWNER';
+        meta.appendChild(badge);
+      }
+
+      const timeSpan = document.createElement('span');
+      timeSpan.textContent = formatTime(msg.created_at);
+      meta.appendChild(timeSpan);
+
+      if (canDelete) {
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'danger-inline';
+        del.title = 'Delete message';
+        del.textContent = '✕';
+        del.onclick = () => deleteMessage(msg.id);
+        meta.appendChild(del);
+      }
+
+      const body = document.createElement('div');
+      body.className = 'msg-body';
+      body.textContent = msg.body;
+
+      wrapper.appendChild(meta);
+      wrapper.appendChild(body);
+      messagesEl.appendChild(wrapper);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+
+    async function deleteMessage(id) {
+      await sb.from('chat_messages').delete().eq('id', id);
+    }
+
+    async function loadRecentMessages() {
+      const { data, error } = await sb
+        .from('chat_messages')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(80);
+
+      if (!error && data) {
+        messagesEl.innerHTML = '';
+        data.reverse().forEach(renderMessage);
+      }
+    }
+
+    async function init() {
+      const { data: { session } } = await sb.auth.getSession();
+      if (!session?.user) {
+        chatCardEl.style.display = 'none';
+        authGateEl.style.display = 'block';
+        return;
+      }
+
+      currentUser = session.user;
+      currentUsername =
+        currentUser.user_metadata?.username ||
+        currentUser.email?.split('@')[0] ||
+        'Member';
+
+      await loadRecentMessages();
+
+      const channel = sb.channel('lounge-room', {
+        config: { presence: { key: currentUser.id } }
+      });
+
+      channel
+        .on(
+          'postgres_changes',
+          { event: 'INSERT', schema: 'public', table: 'chat_messages' },
+          (payload) => renderMessage(payload.new)
+        )
+        .on(
+          'postgres_changes',
+          { event: 'DELETE', schema: 'public', table: 'chat_messages' },
+          (payload) => {
+            const el = document.getElementById(`msg-${payload.old.id}`);
+            if (el) el.remove();
+          }
+        )
+        .on('presence', { event: 'sync' }, () => {
+          const state = channel.presenceState();
+          const count = Object.keys(state).length || 1;
+          onlineCountEl.textContent = `${count} online`;
+        })
+        .subscribe(async (status) => {
+          if (status === 'SUBSCRIBED') {
+            await channel.track({ username: currentUsername });
+          }
+        });
+    }
+
+    formEl.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const text = inputEl.value.trim();
+      if (!text || !currentUser) return;
+
+      const now = Date.now();
+      if (now - lastSentAt < 1500) return;
+      lastSentAt = now;
+
+      sendBtn.disabled = true;
+      inputEl.value = '';
+
+      const { error } = await sb.from('chat_messages').insert({
+        user_id: currentUser.id,
+        username: currentUsername,
+        is_owner: currentUser.id === OWNER_UID,
+        body: text
+      });
+
+      sendBtn.disabled = false;
+      inputEl.focus();
+
+      if (error) {
+        alert('Could not send: ' + error.message);
+      }
+    });
+
+    init();
+  </script>
+</body>
+</html>
