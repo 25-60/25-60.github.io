@@ -46,8 +46,13 @@
     select.admin-select { width: auto; padding: 3px 6px; margin: 0; font-size: 0.8rem; }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 4px; padding: 14px; margin-bottom: 12px; }
     .post-row { display: flex; gap: 14px; align-items: flex-start; }
-    .vote-box { display: flex; flex-direction: column; align-items: center; min-width: 48px; background: var(--subcard); border: 1px solid var(--border); border-radius: 4px; padding: 6px; cursor: pointer; user-select: none; }
-    .vote-box.voted { border-color: var(--btn-blue); background: var(--btn-blue); color: white; }
+    .vote-box { display: flex; flex-direction: column; align-items: center; min-width: 44px; background: var(--subcard); border: 1px solid var(--border); border-radius: 4px; padding: 4px; user-select: none; gap: 2px; }
+    .vote-btn { background: transparent; border: none; color: var(--text); padding: 2px 8px; font-size: 0.9rem; line-height: 1.1; cursor: pointer; border-radius: 2px; }
+    .vote-btn:hover { background: rgba(0, 0, 0, 0.1); }
+    .vote-btn.up-active { background: var(--btn-blue); color: white; }
+    .vote-btn.down-active { background: var(--red); color: white; }
+    .comment-votes { display: inline-flex; align-items: center; gap: 4px; background: var(--card); border: 1px solid var(--border); border-radius: 2px; padding: 1px 4px; margin-right: 6px; }
+    .comment-votes .vote-btn { padding: 1px 5px; font-size: 0.78rem; }
     .post-content { flex: 1; min-width: 0; }
     .post-meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 0.84rem; color: var(--muted); margin-bottom: 6px; }
     .badge { padding: 2px 8px; border-radius: 2px; font-size: 0.76rem; font-weight: bold; background: var(--subcard); border: 1px solid var(--border); }
@@ -92,7 +97,7 @@
     </div>
 
     <div id="guestBanner" class="notice">
-      Browsing as <strong>Guest</strong> (you can read and ▲ upvote). <a href="#" style="color:var(--btn-blue);" onclick="toggleAuthBox(true); return false;">Sign up or log in</a> to post requests, report bugs, or reply.
+      Browsing as <strong>Guest</strong> (you can read and ▲/▼ vote). <a href="#" style="color:var(--btn-blue);" onclick="toggleAuthBox(true); return false;">Sign up or log in</a> to post requests, report bugs, or reply.
     </div>
 
     <div id="newPostBox" class="card hidden">
@@ -143,6 +148,7 @@
     let allPosts = [];
     let allVotes = [];
     let allComments = [];
+    let allCommentVotes = [];
     let openThreads = new Set();
 
     async function init() {
@@ -317,27 +323,50 @@
     }
 
     async function loadData() {
-      const [{ data: posts, error: pErr }, { data: votes, error: vErr }, { data: comments, error: cErr }] = await Promise.all([
+      const [
+        { data: posts, error: pErr },
+        { data: votes, error: vErr },
+        { data: comments, error: cErr },
+        { data: commentVotes, error: cvErr }
+      ] = await Promise.all([
         sb.from('posts').select('*').order('created_at', { ascending: false }),
         sb.from('votes').select('*'),
-        sb.from('comments').select('*').order('created_at', { ascending: true })
+        sb.from('comments').select('*').order('created_at', { ascending: true }),
+        sb.from('comment_votes').select('*')
       ]);
       if (pErr) throw pErr;
       if (vErr) throw vErr;
       if (cErr) throw cErr;
+      if (cvErr) throw cvErr;
       allPosts = posts || [];
       allVotes = votes || [];
       allComments = comments || [];
+      allCommentVotes = commentVotes || [];
       renderFeed();
     }
 
-    async function toggleVote(postId) {
+    async function castPostVote(postId, dir) {
       if (!sb || !currentUser) return;
-      const voted = allVotes.some(v => v.post_id === postId && v.user_id === currentUser.id);
-      if (voted) {
+      const existing = allVotes.find(v => v.post_id === postId && v.user_id === currentUser.id);
+      if (existing && existing.value === dir) {
         await sb.from('votes').delete().match({ post_id: postId, user_id: currentUser.id });
+      } else if (existing) {
+        await sb.from('votes').update({ value: dir }).match({ post_id: postId, user_id: currentUser.id });
       } else {
-        await sb.from('votes').insert({ post_id: postId, user_id: currentUser.id });
+        await sb.from('votes').insert({ post_id: postId, user_id: currentUser.id, value: dir });
+      }
+      await loadData();
+    }
+
+    async function castCommentVote(commentId, dir) {
+      if (!sb || !currentUser) return;
+      const existing = allCommentVotes.find(v => v.comment_id === commentId && v.user_id === currentUser.id);
+      if (existing && existing.value === dir) {
+        await sb.from('comment_votes').delete().match({ comment_id: commentId, user_id: currentUser.id });
+      } else if (existing) {
+        await sb.from('comment_votes').update({ value: dir }).match({ comment_id: commentId, user_id: currentUser.id });
+      } else {
+        await sb.from('comment_votes').insert({ comment_id: commentId, user_id: currentUser.id, value: dir });
       }
       await loadData();
     }
@@ -379,14 +408,16 @@
         .filter(p => currentFilter === 'all' || p.category === currentFilter)
         .map(p => {
           const postVotes = allVotes.filter(v => v.post_id === p.id);
+          const score = postVotes.reduce((sum, v) => sum + (v.value ?? 1), 0);
+          const myVote = currentUser ? (postVotes.find(v => v.user_id === currentUser.id)?.value || 0) : 0;
           return {
             ...p,
-            voteCount: postVotes.length,
-            userVoted: currentUser && postVotes.some(v => v.user_id === currentUser.id),
+            score,
+            myVote,
             comments: allComments.filter(c => c.post_id === p.id)
           };
         })
-        .sort((a, b) => b.voteCount - a.voteCount || new Date(b.created_at) - new Date(a.created_at));
+        .sort((a, b) => b.score - a.score || new Date(b.created_at) - new Date(a.created_at));
 
       if (!filtered.length) {
         feed.innerHTML = '<div class="card" style="color:var(--muted);">No posts here yet.</div>';
@@ -402,9 +433,10 @@
         return `
           <div class="card">
             <div class="post-row">
-              <div class="vote-box ${p.userVoted ? 'voted' : ''}" onclick="toggleVote('${p.id}')">
-                <span>▲</span>
-                <strong>${p.voteCount}</strong>
+              <div class="vote-box">
+                <button class="vote-btn ${p.myVote === 1 ? 'up-active' : ''}" onclick="castPostVote('${p.id}', 1)" aria-label="Upvote">▲</button>
+                <strong>${p.score}</strong>
+                <button class="vote-btn ${p.myVote === -1 ? 'down-active' : ''}" onclick="castPostVote('${p.id}', -1)" aria-label="Downvote">▼</button>
               </div>
               <div class="post-content">
                 <div class="post-meta">
@@ -431,10 +463,20 @@
                   <div class="comments-wrap">
                     ${p.comments.map(c => {
                       const canDelComment = currentUser && (currentUser.id === c.user_id || isAdmin());
+                      const cVotes = allCommentVotes.filter(v => v.comment_id === c.id);
+                      const cScore = cVotes.reduce((sum, v) => sum + (v.value ?? 1), 0);
+                      const myCVote = currentUser ? (cVotes.find(v => v.user_id === currentUser.id)?.value || 0) : 0;
                       return `
                         <div class="comment-item">
-                          <div style="display:flex; justify-content:space-between; color:var(--muted); font-size:0.82rem; margin-bottom:4px;">
-                            <span><strong>${escapeHtml(c.username)}</strong>${c.user_id === ADMIN_UID ? ' <span class="badge admin">OWNER</span>' : ''} • ${new Date(c.created_at).toLocaleDateString()}</span>
+                          <div style="display:flex; justify-content:space-between; align-items:center; color:var(--muted); font-size:0.82rem; margin-bottom:4px;">
+                            <span>
+                              <span class="comment-votes">
+                                <button class="vote-btn ${myCVote === 1 ? 'up-active' : ''}" onclick="castCommentVote('${c.id}', 1)" aria-label="Upvote reply">▲</button>
+                                <strong>${cScore}</strong>
+                                <button class="vote-btn ${myCVote === -1 ? 'down-active' : ''}" onclick="castCommentVote('${c.id}', -1)" aria-label="Downvote reply">▼</button>
+                              </span>
+                              <strong>${escapeHtml(c.username)}</strong>${c.user_id === ADMIN_UID ? ' <span class="badge admin">OWNER</span>' : ''} • ${new Date(c.created_at).toLocaleDateString()}
+                            </span>
                             ${canDelComment ? `<button class="danger" onclick="deleteComment('${c.id}')">X</button>` : ''}
                           </div>
                           <div>${escapeHtml(c.body)}</div>
