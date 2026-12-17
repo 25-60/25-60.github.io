@@ -58,8 +58,9 @@
     .badge { padding: 2px 8px; border-radius: 2px; font-size: 0.76rem; font-weight: bold; background: var(--subcard); border: 1px solid var(--border); }
     .badge.added, .badge.fixed { color: var(--green); border-color: var(--green); }
     .badge.planned { color: var(--yellow); border-color: var(--yellow); }
-    .badge.closed { color: var(--red); border-color: var(--red); }
+    .badge.closed, .badge.banned { color: var(--red); border-color: var(--red); }
     .badge.admin { background: var(--btn-blue); color: white; border-color: var(--btn-blue); }
+    .user-row { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; background: var(--subcard); border: 1px solid var(--border); border-radius: 2px; padding: 8px 10px; margin-bottom: 6px; font-size: 0.88rem; }
     .post-title { font-size: 1.1rem; font-weight: bold; margin: 0 0 6px 0; }
     .post-body { margin: 0 0 8px 0; font-size: 0.96rem; white-space: pre-wrap; word-break: break-word; }
     .post-link { display: inline-block; font-size: 0.88rem; color: var(--btn-blue); word-break: break-all; margin-bottom: 8px; }
@@ -78,7 +79,7 @@
       <div id="authControls"></div>
     </div>
 
-    <p style="margin-top:0; margin-bottom:14px;">Discussion &amp; Game Requests — Upvote existing posts before making a new one. Game requests without a working link won't be added.</p>
+    <p style="margin-top:0; margin-bottom:14px;">Discussion &amp; Game Requests — Upvote or downvote posts &amp; replies. Game requests without a working link won't be added.</p>
 
     <div id="authBox" class="card hidden">
       <h3 style="margin-top:0;">Log In / Create Account</h3>
@@ -94,6 +95,14 @@
         <button class="secondary" onclick="toggleAuthBox(false)">Cancel</button>
       </div>
       <div id="authMsg" style="color:var(--red); font-size:0.88rem; margin-top:8px;"></div>
+    </div>
+
+    <div id="userManagerBox" class="card hidden">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <h3 style="margin:0;">User Management</h3>
+        <button class="secondary small" onclick="toggleUserManager(false)">Close</button>
+      </div>
+      <div id="userManagerList">Loading users...</div>
     </div>
 
     <div id="guestBanner" class="notice">
@@ -149,6 +158,7 @@
     let allVotes = [];
     let allComments = [];
     let allCommentVotes = [];
+    let allProfiles = [];
     let openThreads = new Set();
 
     async function init() {
@@ -170,12 +180,15 @@
           currentUser = session.user;
         }
 
-        sb.auth.onAuthStateChange((_event, session) => {
+        sb.auth.onAuthStateChange(async (_event, session) => {
           currentUser = session?.user || null;
+          await ensureOwnProfile();
           updateAuthUI();
           renderFeed();
+          if (isAdmin()) renderUserManager();
         });
 
+        await ensureOwnProfile();
         updateAuthUI();
         await loadData();
       } catch (err) {
@@ -192,22 +205,151 @@
       return currentUser && currentUser.id === ADMIN_UID;
     }
 
+    function isMod(userId) {
+      if (userId === ADMIN_UID) return true;
+      return Boolean(allProfiles.find(p => p.id === userId)?.is_mod);
+    }
+
+    function canModerate() {
+      return currentUser && (isAdmin() || isMod(currentUser.id));
+    }
+
+    function isBanned(userId) {
+      return Boolean(allProfiles.find(p => p.id === userId)?.is_banned);
+    }
+
+    function resolveName(userId, fallbackName) {
+      const prof = allProfiles.find(p => p.id === userId);
+      return prof?.username || fallbackName || 'Player';
+    }
+
+    async function ensureOwnProfile() {
+      if (!sb || !isFullAccount()) return;
+      const uname = currentUser.user_metadata?.username || currentUser.email || 'Player';
+      await sb.from('profiles').upsert(
+        { id: currentUser.id, username: uname },
+        { onConflict: 'id', ignoreDuplicates: true }
+      );
+    }
+
     function updateAuthUI() {
       const controls = document.getElementById('authControls');
       const guestBanner = document.getElementById('guestBanner');
       const newPostBox = document.getElementById('newPostBox');
+      const userManagerBox = document.getElementById('userManagerBox');
 
       if (isFullAccount()) {
-        const uname = currentUser.user_metadata?.username || currentUser.email;
-        controls.innerHTML = `<span style="font-size:0.95rem; margin-right:8px;">Signed in as <strong>${escapeHtml(uname)}</strong>${isAdmin() ? ' <span class="badge admin">OWNER</span>' : ''}</span><button class="secondary small" style="margin-right:6px;" onclick="changeUsername()">Change Name</button><button class="secondary" onclick="handleLogout()">Log Out</button>`;
+        const uname = resolveName(currentUser.id, currentUser.user_metadata?.username || currentUser.email);
+        const roleBadge = isAdmin()
+          ? ' <span class="badge admin">OWNER</span>'
+          : (isMod(currentUser.id) ? ' <span class="badge admin">MOD</span>' : '');
+        const manageBtn = isAdmin()
+          ? `<button class="secondary small" style="margin-right:6px;" onclick="toggleUserManager()">Manage Users</button>`
+          : '';
+        controls.innerHTML = `<span style="font-size:0.95rem; margin-right:8px;">Signed in as <strong>${escapeHtml(uname)}</strong>${roleBadge}</span>${manageBtn}<button class="secondary small" style="margin-right:6px;" onclick="changeUsername()">Change Name</button><button class="secondary" onclick="handleLogout()">Log Out</button>`;
         guestBanner.classList.add('hidden');
-        newPostBox.classList.remove('hidden');
+        if (isBanned(currentUser.id)) {
+          newPostBox.classList.add('hidden');
+        } else {
+          newPostBox.classList.remove('hidden');
+        }
         toggleAuthBox(false);
       } else {
         controls.innerHTML = `<button onclick="toggleAuthBox(true)">Log In / Sign Up</button>`;
         guestBanner.classList.remove('hidden');
         newPostBox.classList.add('hidden');
+        userManagerBox.classList.add('hidden');
       }
+    }
+
+    function toggleUserManager(forceState) {
+      if (!isAdmin()) return;
+      const box = document.getElementById('userManagerBox');
+      const next = typeof forceState === 'boolean' ? forceState : box.classList.contains('hidden');
+      box.classList.toggle('hidden', !next);
+      if (next) renderUserManager();
+    }
+
+    function renderUserManager() {
+      const wrap = document.getElementById('userManagerList');
+      if (!wrap) return;
+
+      const knownIds = new Set([
+        ...allProfiles.map(p => p.id),
+        ...allPosts.map(p => p.user_id),
+        ...allComments.map(c => c.user_id)
+      ].filter(Boolean));
+
+      const users = Array.from(knownIds).map(uid => {
+        const prof = allProfiles.find(p => p.id === uid) || {};
+        const fallback = allPosts.find(p => p.user_id === uid)?.username
+          || allComments.find(c => c.user_id === uid)?.username
+          || 'Player';
+        return {
+          id: uid,
+          username: prof.username || fallback,
+          is_banned: Boolean(prof.is_banned),
+          is_mod: Boolean(prof.is_mod),
+          is_owner: uid === ADMIN_UID
+        };
+      });
+
+      if (!users.length) {
+        wrap.innerHTML = '<div style="color:var(--muted);">No users found yet.</div>';
+        return;
+      }
+
+      wrap.innerHTML = users.map(u => `
+        <div class="user-row">
+          <div>
+            <strong>${escapeHtml(u.username)}</strong>
+            ${u.is_owner ? ' <span class="badge admin">OWNER</span>' : ''}
+            ${u.is_mod && !u.is_owner ? ' <span class="badge admin">MOD</span>' : ''}
+            ${u.is_banned ? ' <span class="badge banned">BANNED</span>' : ''}
+            <div style="font-size:0.76rem; color:var(--muted);">${escapeHtml(u.id)}</div>
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <button class="secondary small" onclick="adminRenameUser('${u.id}', '${escapeHtml(u.username)}')">Rename</button>
+            ${!u.is_owner ? `
+              <button class="secondary small" onclick="adminToggleMod('${u.id}', ${!u.is_mod})">${u.is_mod ? 'Remove Mod' : 'Make Mod'}</button>
+              <button class="danger" onclick="adminToggleBan('${u.id}', ${!u.is_banned})">${u.is_banned ? 'Unban' : 'Ban'}</button>
+            ` : ''}
+          </div>
+        </div>
+      `).join('');
+    }
+
+    async function adminRenameUser(userId, currentName) {
+      if (!sb || !isAdmin()) return;
+      const next = prompt('New username for this user:', currentName);
+      if (!next || next.trim().length < 2) return;
+      const cleanName = next.trim().slice(0, 24);
+
+      await sb.from('profiles').upsert({ id: userId, username: cleanName, updated_at: new Date().toISOString() });
+      await Promise.all([
+        sb.from('posts').update({ username: cleanName }).eq('user_id', userId),
+        sb.from('comments').update({ username: cleanName }).eq('user_id', userId)
+      ]);
+      if (userId === currentUser?.id) {
+        await sb.auth.updateUser({ data: { username: cleanName } });
+      }
+      await loadData();
+      renderUserManager();
+    }
+
+    async function adminToggleMod(userId, makeMod) {
+      if (!sb || !isAdmin() || userId === ADMIN_UID) return;
+      await sb.from('profiles').upsert({ id: userId, is_mod: makeMod, updated_at: new Date().toISOString() });
+      await loadData();
+      renderUserManager();
+    }
+
+    async function adminToggleBan(userId, ban) {
+      if (!sb || !isAdmin() || userId === ADMIN_UID) return;
+      if (ban && !confirm('Ban this user from posting and replying?')) return;
+      await sb.from('profiles').upsert({ id: userId, is_banned: ban, updated_at: new Date().toISOString() });
+      await loadData();
+      renderUserManager();
     }
 
     function toggleAuthBox(show) {
@@ -245,7 +387,7 @@
 
     async function changeUsername() {
       if (!sb || !isFullAccount()) return;
-      const currentName = currentUser.user_metadata?.username || '';
+      const currentName = resolveName(currentUser.id, currentUser.user_metadata?.username || '');
       const newName = prompt('Enter new display name:', currentName);
       if (!newName || newName.trim().length < 2) return;
       const cleanName = newName.trim().slice(0, 24);
@@ -255,6 +397,7 @@
       currentUser = data.user;
 
       await Promise.all([
+        sb.from('profiles').upsert({ id: currentUser.id, username: cleanName, updated_at: new Date().toISOString() }),
         sb.from('posts').update({ username: cleanName }).eq('user_id', currentUser.id),
         sb.from('comments').update({ username: cleanName }).eq('user_id', currentUser.id)
       ]);
@@ -269,7 +412,7 @@
     }
 
     async function submitPost() {
-      if (!sb || !isFullAccount()) return;
+      if (!sb || !isFullAccount() || isBanned(currentUser.id)) return;
       const category = document.getElementById('postCategory').value;
       const title = document.getElementById('postTitle').value.trim();
       const link = document.getElementById('postLink').value.trim();
@@ -283,7 +426,7 @@
         return;
       }
 
-      const username = currentUser.user_metadata?.username || 'Player';
+      const username = resolveName(currentUser.id, currentUser.user_metadata?.username || 'Player');
       const { error } = await sb.from('posts').insert({
         user_id: currentUser.id,
         username,
@@ -304,11 +447,11 @@
     }
 
     async function submitComment(postId) {
-      if (!sb || !isFullAccount()) return;
+      if (!sb || !isFullAccount() || isBanned(currentUser.id)) return;
       const input = document.getElementById(`comment-input-${postId}`);
       const body = input.value.trim();
       if (!body) return;
-      const username = currentUser.user_metadata?.username || 'Player';
+      const username = resolveName(currentUser.id, currentUser.user_metadata?.username || 'Player');
       const { error } = await sb.from('comments').insert({
         post_id: postId,
         user_id: currentUser.id,
@@ -327,22 +470,30 @@
         { data: posts, error: pErr },
         { data: votes, error: vErr },
         { data: comments, error: cErr },
-        { data: commentVotes, error: cvErr }
+        { data: commentVotes, error: cvErr },
+        { data: profiles, error: prErr }
       ] = await Promise.all([
         sb.from('posts').select('*').order('created_at', { ascending: false }),
         sb.from('votes').select('*'),
         sb.from('comments').select('*').order('created_at', { ascending: true }),
-        sb.from('comment_votes').select('*')
+        sb.from('comment_votes').select('*'),
+        sb.from('profiles').select('*')
       ]);
       if (pErr) throw pErr;
       if (vErr) throw vErr;
       if (cErr) throw cErr;
       if (cvErr) throw cvErr;
+      if (prErr) throw prErr;
       allPosts = posts || [];
       allVotes = votes || [];
       allComments = comments || [];
       allCommentVotes = commentVotes || [];
+      allProfiles = profiles || [];
+      updateAuthUI();
       renderFeed();
+      if (isAdmin() && !document.getElementById('userManagerBox').classList.contains('hidden')) {
+        renderUserManager();
+      }
     }
 
     async function castPostVote(postId, dir) {
@@ -405,6 +556,7 @@
     function renderFeed() {
       const feed = document.getElementById('feed');
       const filtered = allPosts
+        .filter(p => !isBanned(p.user_id) || canModerate())
         .filter(p => currentFilter === 'all' || p.category === currentFilter)
         .map(p => {
           const postVotes = allVotes.filter(v => v.post_id === p.id);
@@ -412,9 +564,12 @@
           const myVote = currentUser ? (postVotes.find(v => v.user_id === currentUser.id)?.value || 0) : 0;
           return {
             ...p,
+            displayAuthor: resolveName(p.user_id, p.username),
             score,
             myVote,
-            comments: allComments.filter(c => c.post_id === p.id)
+            comments: allComments
+              .filter(c => c.post_id === p.id)
+              .filter(c => !isBanned(c.user_id) || canModerate())
           };
         })
         .sort((a, b) => b.score - a.score || new Date(b.created_at) - new Date(a.created_at));
@@ -428,8 +583,13 @@
       const statuses = ['open', 'planned', 'added', 'fixed', 'closed'];
 
       feed.innerHTML = filtered.map(p => {
-        const canDelete = currentUser && (currentUser.id === p.user_id || isAdmin());
+        const canDelete = currentUser && (currentUser.id === p.user_id || canModerate());
         const isOpen = openThreads.has(p.id);
+        const authorBadge = p.user_id === ADMIN_UID
+          ? ' <span class="badge admin">OWNER</span>'
+          : (isMod(p.user_id) ? ' <span class="badge admin">MOD</span>' : '');
+        const banBadge = isBanned(p.user_id) ? ' <span class="badge banned">BANNED</span>' : '';
+
         return `
           <div class="card">
             <div class="post-row">
@@ -441,13 +601,13 @@
               <div class="post-content">
                 <div class="post-meta">
                   <span class="badge">${catLabels[p.category] || p.category}</span>
-                  ${isAdmin()
+                  ${canModerate()
                     ? `<select class="admin-select" onchange="updateStatus('${p.id}', this.value)">
                         ${statuses.map(s => `<option value="${s}" ${p.status === s ? 'selected' : ''}>${s.toUpperCase()}</option>`).join('')}
                        </select>`
                     : `<span class="badge ${p.status}">${p.status.toUpperCase()}</span>`
                   }
-                  <span>by <strong>${escapeHtml(p.username)}</strong>${p.user_id === ADMIN_UID ? ' <span class="badge admin">OWNER</span>' : ''}</span>
+                  <span>by <strong>${escapeHtml(p.displayAuthor)}</strong>${authorBadge}${banBadge}</span>
                   <span>• ${new Date(p.created_at).toLocaleDateString()}</span>
                   ${canDelete ? `<button class="danger" onclick="deletePost('${p.id}')">Delete</button>` : ''}
                 </div>
@@ -462,10 +622,14 @@
                 ${isOpen ? `
                   <div class="comments-wrap">
                     ${p.comments.map(c => {
-                      const canDelComment = currentUser && (currentUser.id === c.user_id || isAdmin());
+                      const canDelComment = currentUser && (currentUser.id === c.user_id || canModerate());
                       const cVotes = allCommentVotes.filter(v => v.comment_id === c.id);
                       const cScore = cVotes.reduce((sum, v) => sum + (v.value ?? 1), 0);
                       const myCVote = currentUser ? (cVotes.find(v => v.user_id === currentUser.id)?.value || 0) : 0;
+                      const cAuthor = resolveName(c.user_id, c.username);
+                      const cBadge = c.user_id === ADMIN_UID
+                        ? ' <span class="badge admin">OWNER</span>'
+                        : (isMod(c.user_id) ? ' <span class="badge admin">MOD</span>' : '');
                       return `
                         <div class="comment-item">
                           <div style="display:flex; justify-content:space-between; align-items:center; color:var(--muted); font-size:0.82rem; margin-bottom:4px;">
@@ -475,7 +639,7 @@
                                 <strong>${cScore}</strong>
                                 <button class="vote-btn ${myCVote === -1 ? 'down-active' : ''}" onclick="castCommentVote('${c.id}', -1)" aria-label="Downvote reply">▼</button>
                               </span>
-                              <strong>${escapeHtml(c.username)}</strong>${c.user_id === ADMIN_UID ? ' <span class="badge admin">OWNER</span>' : ''} • ${new Date(c.created_at).toLocaleDateString()}
+                              <strong>${escapeHtml(cAuthor)}</strong>${cBadge} • ${new Date(c.created_at).toLocaleDateString()}
                             </span>
                             ${canDelComment ? `<button class="danger" onclick="deleteComment('${c.id}')">X</button>` : ''}
                           </div>
@@ -483,7 +647,7 @@
                         </div>
                       `;
                     }).join('')}
-                    ${isFullAccount() ? `
+                    ${(isFullAccount() && !isBanned(currentUser.id)) ? `
                       <div style="display:flex; gap:8px; margin-top:8px;">
                         <input id="comment-input-${p.id}" type="text" placeholder="Write a reply..." maxlength="300" style="margin:0;" />
                         <button class="small" onclick="submitComment('${p.id}')">Reply</button>
