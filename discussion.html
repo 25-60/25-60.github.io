@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Discussion & Requests</title>
-  <link rel="stylesheet" href="main.css" />
   <link rel="manifest" href="manifest.json" />
+  <link rel="stylesheet" href="main.css" />
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <style>
     :root {
@@ -39,6 +39,7 @@
     .top-nav .button { font-size: 1.45em; }
     button { background: var(--btn-blue); color: white; border: none; padding: 8px 14px; border-radius: 2px; cursor: pointer; font-size: 0.95rem; font-family: inherit; }
     button:hover { background: var(--btn-blue-hover); }
+    button:disabled { opacity: 0.6; cursor: default; }
     button.secondary { background: var(--card); border: 1px solid var(--border); color: var(--text); }
     button.secondary:hover { opacity: 0.85; }
     button.danger { background: transparent; border: 1px solid var(--red); color: var(--red); padding: 2px 7px; font-size: 0.8rem; }
@@ -106,7 +107,7 @@
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:10px;">
         <h3 style="margin:0;">Notifications</h3>
         <div style="display:flex; gap:6px; flex-wrap:wrap;">
-          <button id="browserNotifBtn" class="secondary small" onclick="enableBrowserAlerts()">Enable Tab Alerts</button>
+          <button id="browserNotifBtn" class="secondary small" onclick="enableClosedTabPush()">Enable Push</button>
           <button class="secondary small" onclick="markAllNotificationsRead()">Mark All Read</button>
           <button class="secondary small" onclick="toggleNotifBox(false)">Close</button>
         </div>
@@ -167,6 +168,7 @@
     const SUPABASE_URL = 'https://tswgwisozetquylwswty.supabase.co';
     const SUPABASE_ANON_KEY = 'sb_publishable_1VHj7-r_vgT9PNyt2F3AEQ_t-shlnJi';
     const ADMIN_UID = '4bc936d2-ada2-409f-bb6a-c3a5c14ac4da';
+    const VAPID_PUBLIC_KEY = 'BI4JcORmzBoX8EGbgrvmoNoO7Sx_d3qoHXJ5qeLekfLUbQaLIeOgJ87vDRec_ybE9jTj_dKffbGafLAbMi5VAhY';
 
     let sb = null;
     let currentUser = null;
@@ -214,6 +216,15 @@
         subscribeNotifications();
         updateAuthUI();
         await loadData();
+
+        const targetPostId = new URLSearchParams(window.location.search).get('post');
+        if (targetPostId) {
+          openThreads.add(targetPostId);
+          highlightedPostId = targetPostId;
+          renderFeed();
+          const el = document.getElementById(`post-${targetPostId}`);
+          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
       } catch (err) {
         document.getElementById('feed').innerHTML =
           `<div class="card" style="color:var(--red);"><strong>Error:</strong> ${escapeHtml(err.message || String(err))}</div>`;
@@ -253,6 +264,70 @@
         { id: currentUser.id, username: uname },
         { onConflict: 'id', ignoreDuplicates: true }
       );
+    }
+
+    function urlBase64ToUint8Array(base64String) {
+      const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+      const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+      const rawData = atob(base64);
+      return Uint8Array.from([...rawData].map((ch) => ch.charCodeAt(0)));
+    }
+
+    async function enableClosedTabPush() {
+      if (!sb || !isFullAccount()) return;
+      if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+        alert('Closed-tab push is not supported in this browser/mode. On iOS/iPadOS, add discussion.html to your Home Screen first.');
+        return;
+      }
+
+      const permission = await Notification.requestPermission();
+      updateBrowserAlertBtn();
+      if (permission !== 'granted') return;
+
+      if (!VAPID_PUBLIC_KEY || VAPID_PUBLIC_KEY.startsWith('REPLACE_WITH')) {
+        alert('Tab alerts enabled! To activate closed-tab push, paste your VAPID_PUBLIC_KEY into discussion.html.');
+        return;
+      }
+
+      try {
+        const reg = await navigator.serviceWorker.register('sw.js');
+        await navigator.serviceWorker.ready;
+
+        let sub = await reg.pushManager.getSubscription();
+        if (!sub) {
+          sub = await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
+          });
+        }
+
+        const json = sub.toJSON();
+        const p256dh = json.keys?.p256dh;
+        const auth = json.keys?.auth;
+        if (!json.endpoint || !p256dh || !auth) {
+          alert('Could not read push subscription keys.');
+          return;
+        }
+
+        const { error } = await sb.from('push_subscriptions').upsert(
+          {
+            user_id: currentUser.id,
+            endpoint: json.endpoint,
+            p256dh,
+            auth
+          },
+          { onConflict: 'endpoint' }
+        );
+
+        if (error) {
+          alert(error.message);
+        } else {
+          updateBrowserAlertBtn();
+          alert('Closed-tab push notifications enabled for this device!');
+        }
+      } catch (err) {
+        alert('Push setup error: ' + (err.message || String(err)));
+      }
     }
 
     function subscribeNotifications() {
@@ -342,21 +417,15 @@
         return;
       }
       if (Notification.permission === 'granted') {
-        btn.textContent = 'Tab Alerts On';
-        btn.disabled = true;
+        btn.textContent = 'Push Enabled';
+        btn.disabled = false;
       } else if (Notification.permission === 'denied') {
-        btn.textContent = 'Alerts Blocked';
+        btn.textContent = 'Push Blocked';
         btn.disabled = true;
       } else {
-        btn.textContent = 'Enable Tab Alerts';
+        btn.textContent = 'Enable Push';
         btn.disabled = false;
       }
-    }
-
-    async function enableBrowserAlerts() {
-      if (!('Notification' in window)) return;
-      await Notification.requestPermission();
-      updateBrowserAlertBtn();
     }
 
     function toggleNotifBox(forceState) {
