@@ -45,6 +45,7 @@
     input, select, textarea { width: 100%; background: var(--subcard); color: var(--text); border: 1px solid var(--border); border-radius: 2px; padding: 9px 10px; margin-top: 5px; margin-bottom: 12px; font-size: 0.95rem; font-family: inherit; }
     select.admin-select { width: auto; padding: 3px 6px; margin: 0; font-size: 0.8rem; }
     .card { background: var(--card); border: 1px solid var(--border); border-radius: 4px; padding: 14px; margin-bottom: 12px; }
+    .card.highlight-post { outline: 2px solid var(--btn-blue); }
     .post-row { display: flex; gap: 14px; align-items: flex-start; }
     .vote-box { display: flex; flex-direction: column; align-items: center; min-width: 44px; background: var(--subcard); border: 1px solid var(--border); border-radius: 4px; padding: 4px; user-select: none; gap: 2px; }
     .vote-btn { background: transparent; border: none; color: var(--text); padding: 2px 8px; font-size: 0.9rem; line-height: 1.1; cursor: pointer; border-radius: 2px; }
@@ -60,7 +61,10 @@
     .badge.planned { color: var(--yellow); border-color: var(--yellow); }
     .badge.closed, .badge.banned { color: var(--red); border-color: var(--red); }
     .badge.admin { background: var(--btn-blue); color: white; border-color: var(--btn-blue); }
+    .mention { background: var(--card); border: 1px solid var(--btn-blue); color: var(--btn-blue); padding: 0 4px; border-radius: 2px; font-weight: bold; }
     .user-row { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; background: var(--subcard); border: 1px solid var(--border); border-radius: 2px; padding: 8px 10px; margin-bottom: 6px; font-size: 0.88rem; }
+    .notif-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; background: var(--subcard); border: 1px solid var(--border); border-radius: 2px; padding: 8px 10px; margin-bottom: 6px; font-size: 0.88rem; cursor: pointer; }
+    .notif-item.unread { border-left: 4px solid var(--btn-blue); font-weight: bold; }
     .post-title { font-size: 1.1rem; font-weight: bold; margin: 0 0 6px 0; }
     .post-body { margin: 0 0 8px 0; font-size: 0.96rem; white-space: pre-wrap; word-break: break-word; }
     .post-link { display: inline-block; font-size: 0.88rem; color: var(--btn-blue); word-break: break-all; margin-bottom: 8px; }
@@ -79,7 +83,7 @@
       <div id="authControls"></div>
     </div>
 
-    <p style="margin-top:0; margin-bottom:14px;">Discussion &amp; Game Requests — Upvote or downvote posts &amp; replies. Game requests without a working link won't be added.</p>
+    <p style="margin-top:0; margin-bottom:14px;">Discussion &amp; Game Requests — Tag users with <strong>@username</strong>. Game requests without a working link won't be added.</p>
 
     <div id="authBox" class="card hidden">
       <h3 style="margin-top:0;">Log In / Create Account</h3>
@@ -95,6 +99,18 @@
         <button class="secondary" onclick="toggleAuthBox(false)">Cancel</button>
       </div>
       <div id="authMsg" style="color:var(--red); font-size:0.88rem; margin-top:8px;"></div>
+    </div>
+
+    <div id="notifBox" class="card hidden">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:10px;">
+        <h3 style="margin:0;">Notifications</h3>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <button id="browserNotifBtn" class="secondary small" onclick="enableBrowserAlerts()">Enable Tab Alerts</button>
+          <button class="secondary small" onclick="markAllNotificationsRead()">Mark All Read</button>
+          <button class="secondary small" onclick="toggleNotifBox(false)">Close</button>
+        </div>
+      </div>
+      <div id="notifList">No notifications yet.</div>
     </div>
 
     <div id="userManagerBox" class="card hidden">
@@ -123,7 +139,7 @@
         <label>Direct Game URL (Required for Game Requests)</label>
         <input id="postLink" type="url" placeholder="https://..." maxlength="300" />
       </div>
-      <label>Details (optional)</label>
+      <label>Details (optional — use @username to mention someone)</label>
       <textarea id="postBody" rows="2" placeholder="Extra info (e.g., full-screen bug, freeze step)..." maxlength="500"></textarea>
       <button onclick="submitPost()">Submit Post</button>
       <div id="postMsg" style="color:var(--red); font-size:0.88rem; margin-top:8px;"></div>
@@ -159,7 +175,10 @@
     let allComments = [];
     let allCommentVotes = [];
     let allProfiles = [];
+    let myNotifications = [];
     let openThreads = new Set();
+    let highlightedPostId = null;
+    let notifChannel = null;
 
     async function init() {
       updateAuthUI();
@@ -183,12 +202,15 @@
         sb.auth.onAuthStateChange(async (_event, session) => {
           currentUser = session?.user || null;
           await ensureOwnProfile();
+          subscribeNotifications();
+          await loadNotifications();
           updateAuthUI();
           renderFeed();
           if (isAdmin()) renderUserManager();
         });
 
         await ensureOwnProfile();
+        subscribeNotifications();
         updateAuthUI();
         await loadData();
       } catch (err) {
@@ -232,21 +254,68 @@
       );
     }
 
+    function subscribeNotifications() {
+      if (!sb) return;
+      if (notifChannel) {
+        sb.removeChannel(notifChannel);
+        notifChannel = null;
+      }
+      if (!isFullAccount()) return;
+
+      notifChannel = sb
+        .channel('user-notifs-' + currentUser.id)
+        .on(
+          'postgres_changes',
+          { event: 'INSERT', schema: 'public', table: 'notifications', filter: `user_id=eq.${currentUser.id}` },
+          (payload) => {
+            const n = payload.new;
+            if (!n) return;
+            myNotifications = [n, ...myNotifications.filter(x => x.id !== n.id)];
+            updateAuthUI();
+            renderNotifications();
+            if ('Notification' in window && Notification.permission === 'granted' && document.hidden) {
+              new Notification('Discussion Board', { body: n.message });
+            }
+          }
+        )
+        .subscribe();
+    }
+
+    async function loadNotifications() {
+      if (!sb || !isFullAccount()) {
+        myNotifications = [];
+        return;
+      }
+      const { data, error } = await sb
+        .from('notifications')
+        .select('*')
+        .eq('user_id', currentUser.id)
+        .order('created_at', { ascending: false })
+        .limit(30);
+      if (!error && data) {
+        myNotifications = data;
+      }
+      renderNotifications();
+    }
+
     function updateAuthUI() {
       const controls = document.getElementById('authControls');
       const guestBanner = document.getElementById('guestBanner');
       const newPostBox = document.getElementById('newPostBox');
       const userManagerBox = document.getElementById('userManagerBox');
+      const notifBox = document.getElementById('notifBox');
 
       if (isFullAccount()) {
         const uname = resolveName(currentUser.id, currentUser.user_metadata?.username || currentUser.email);
+        const unreadCount = myNotifications.filter(n => !n.is_read).length;
         const roleBadge = isAdmin()
           ? ' <span class="badge admin">OWNER</span>'
           : (isMod(currentUser.id) ? ' <span class="badge admin">MOD</span>' : '');
+        const notifBtn = `<button class="${unreadCount > 0 ? 'small' : 'secondary small'}" style="margin-right:6px;" onclick="toggleNotifBox()">Notifications${unreadCount > 0 ? ` (${unreadCount})` : ''}</button>`;
         const manageBtn = isAdmin()
           ? `<button class="secondary small" style="margin-right:6px;" onclick="toggleUserManager()">Manage Users</button>`
           : '';
-        controls.innerHTML = `<span style="font-size:0.95rem; margin-right:8px;">Signed in as <strong>${escapeHtml(uname)}</strong>${roleBadge}</span>${manageBtn}<button class="secondary small" style="margin-right:6px;" onclick="changeUsername()">Change Name</button><button class="secondary" onclick="handleLogout()">Log Out</button>`;
+        controls.innerHTML = `<span style="font-size:0.95rem; margin-right:8px;">Signed in as <strong>${escapeHtml(uname)}</strong>${roleBadge}</span>${notifBtn}${manageBtn}<button class="secondary small" style="margin-right:6px;" onclick="changeUsername()">Change Name</button><button class="secondary" onclick="handleLogout()">Log Out</button>`;
         guestBanner.classList.add('hidden');
         if (isBanned(currentUser.id)) {
           newPostBox.classList.add('hidden');
@@ -254,12 +323,115 @@
           newPostBox.classList.remove('hidden');
         }
         toggleAuthBox(false);
+        updateBrowserAlertBtn();
       } else {
         controls.innerHTML = `<button onclick="toggleAuthBox(true)">Log In / Sign Up</button>`;
         guestBanner.classList.remove('hidden');
         newPostBox.classList.add('hidden');
         userManagerBox.classList.add('hidden');
+        notifBox.classList.add('hidden');
       }
+    }
+
+    function updateBrowserAlertBtn() {
+      const btn = document.getElementById('browserNotifBtn');
+      if (!btn) return;
+      if (!('Notification' in window)) {
+        btn.classList.add('hidden');
+        return;
+      }
+      if (Notification.permission === 'granted') {
+        btn.textContent = 'Tab Alerts On';
+        btn.disabled = true;
+      } else if (Notification.permission === 'denied') {
+        btn.textContent = 'Alerts Blocked';
+        btn.disabled = true;
+      } else {
+        btn.textContent = 'Enable Tab Alerts';
+        btn.disabled = false;
+      }
+    }
+
+    async function enableBrowserAlerts() {
+      if (!('Notification' in window)) return;
+      await Notification.requestPermission();
+      updateBrowserAlertBtn();
+    }
+
+    function toggleNotifBox(forceState) {
+      if (!isFullAccount()) return;
+      const box = document.getElementById('notifBox');
+      const next = typeof forceState === 'boolean' ? forceState : box.classList.contains('hidden');
+      box.classList.toggle('hidden', !next);
+      if (next) renderNotifications();
+    }
+
+    function renderNotifications() {
+      const wrap = document.getElementById('notifList');
+      if (!wrap) return;
+      if (!myNotifications.length) {
+        wrap.innerHTML = '<div style="color:var(--muted);">No notifications yet.</div>';
+        return;
+      }
+      wrap.innerHTML = myNotifications.map(n => `
+        <div class="notif-item ${n.is_read ? '' : 'unread'}" onclick="openNotification('${n.id}', '${n.post_id || ''}')">
+          <div>
+            <div>${escapeHtml(n.message)}</div>
+            <div style="font-size:0.76rem; color:var(--muted); font-weight:normal;">${new Date(n.created_at).toLocaleString()}</div>
+          </div>
+          ${!n.is_read ? '<span class="badge admin">NEW</span>' : ''}
+        </div>
+      `).join('');
+    }
+
+    async function openNotification(notifId, postId) {
+      const target = myNotifications.find(n => n.id === notifId);
+      if (target && !target.is_read) {
+        target.is_read = true;
+        updateAuthUI();
+        renderNotifications();
+        await sb.from('notifications').update({ is_read: true }).eq('id', notifId);
+      }
+      if (postId) {
+        currentFilter = 'all';
+        document.querySelectorAll('.filters button').forEach((b, idx) => b.classList.toggle('active', idx === 0));
+        openThreads.add(postId);
+        highlightedPostId = postId;
+        toggleNotifBox(false);
+        renderFeed();
+        const el = document.getElementById(`post-${postId}`);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }
+
+    async function markAllNotificationsRead() {
+      if (!sb || !isFullAccount()) return;
+      myNotifications.forEach(n => { n.is_read = true; });
+      updateAuthUI();
+      renderNotifications();
+      await sb.from('notifications').update({ is_read: true }).eq('user_id', currentUser.id).eq('is_read', false);
+    }
+
+    function findMentionedUserIds(text) {
+      const matches = Array.from(String(text || '').matchAll(/@([a-zA-Z0-9_.-]{2,24})/g)).map(m => m[1].toLowerCase());
+      if (!matches.length) return [];
+
+      const nameToId = new Map();
+      allPosts.forEach(p => { if (p.username && p.user_id) nameToId.set(p.username.toLowerCase(), p.user_id); });
+      allComments.forEach(c => { if (c.username && c.user_id) nameToId.set(c.username.toLowerCase(), c.user_id); });
+      allProfiles.forEach(pr => { if (pr.username && pr.id) nameToId.set(pr.username.toLowerCase(), pr.id); });
+
+      const ids = new Set();
+      matches.forEach(handle => {
+        const uid = nameToId.get(handle);
+        if (uid && uid !== currentUser?.id) ids.add(uid);
+      });
+      return Array.from(ids);
+    }
+
+    async function dispatchNotifications(rows) {
+      if (!sb || !rows.length) return;
+      await sb.from('notifications').insert(rows);
     }
 
     function toggleUserManager(forceState) {
@@ -382,6 +554,7 @@
       await sb.auth.signOut();
       const { data } = await sb.auth.signInAnonymously();
       currentUser = data?.user || null;
+      myNotifications = [];
       updateAuthUI();
     }
 
@@ -427,18 +600,28 @@
       }
 
       const username = resolveName(currentUser.id, currentUser.user_metadata?.username || 'Player');
-      const { error } = await sb.from('posts').insert({
+      const { data: inserted, error } = await sb.from('posts').insert({
         user_id: currentUser.id,
         username,
         category,
         title,
         link: category === 'game_request' ? link : null,
         body: body || null
-      });
+      }).select('id').single();
 
       if (error) {
         msg.textContent = error.message;
       } else {
+        const mentionedIds = findMentionedUserIds(`${title} ${body}`);
+        if (mentionedIds.length && inserted?.id) {
+          await dispatchNotifications(mentionedIds.map(uid => ({
+            user_id: uid,
+            actor_name: username,
+            type: 'mention',
+            post_id: inserted.id,
+            message: `${username} mentioned you in "${title}"`
+          })));
+        }
         document.getElementById('postTitle').value = '';
         document.getElementById('postLink').value = '';
         document.getElementById('postBody').value = '';
@@ -459,6 +642,25 @@
         body
       });
       if (!error) {
+        const post = allPosts.find(p => p.id === postId);
+        const mentionedIds = findMentionedUserIds(body);
+        const rows = mentionedIds.map(uid => ({
+          user_id: uid,
+          actor_name: username,
+          type: 'mention',
+          post_id: postId,
+          message: `${username} mentioned you in a reply on "${post?.title || 'a post'}"`
+        }));
+        if (post && post.user_id !== currentUser.id && !mentionedIds.includes(post.user_id)) {
+          rows.push({
+            user_id: post.user_id,
+            actor_name: username,
+            type: 'reply',
+            post_id: postId,
+            message: `${username} replied to your post "${post.title}"`
+          });
+        }
+        await dispatchNotifications(rows);
         input.value = '';
         openThreads.add(postId);
         await loadData();
@@ -489,6 +691,7 @@
       allComments = comments || [];
       allCommentVotes = commentVotes || [];
       allProfiles = profiles || [];
+      await loadNotifications();
       updateAuthUI();
       renderFeed();
       if (isAdmin() && !document.getElementById('userManagerBox').classList.contains('hidden')) {
@@ -536,7 +739,18 @@
 
     async function updateStatus(postId, newStatus) {
       if (!sb) return;
+      const post = allPosts.find(p => p.id === postId);
       await sb.from('posts').update({ status: newStatus }).eq('id', postId);
+      if (post && post.user_id !== currentUser?.id) {
+        const actor = resolveName(currentUser.id, currentUser.user_metadata?.username || 'Owner');
+        await dispatchNotifications([{
+          user_id: post.user_id,
+          actor_name: actor,
+          type: 'status',
+          post_id: postId,
+          message: `${actor} marked "${post.title}" as ${newStatus.toUpperCase()}`
+        }]);
+      }
       await loadData();
     }
 
@@ -551,6 +765,10 @@
       document.querySelectorAll('.filters button').forEach(b => b.classList.remove('active'));
       btn.classList.add('active');
       renderFeed();
+    }
+
+    function formatTextWithMentions(str) {
+      return escapeHtml(str).replace(/@([a-zA-Z0-9_.-]{2,24})/g, '<span class="mention">@$1</span>');
     }
 
     function renderFeed() {
@@ -591,7 +809,7 @@
         const banBadge = isBanned(p.user_id) ? ' <span class="badge banned">BANNED</span>' : '';
 
         return `
-          <div class="card">
+          <div id="post-${p.id}" class="card ${highlightedPostId === p.id ? 'highlight-post' : ''}">
             <div class="post-row">
               <div class="vote-box">
                 <button class="vote-btn ${p.myVote === 1 ? 'up-active' : ''}" onclick="castPostVote('${p.id}', 1)" aria-label="Upvote">▲</button>
@@ -611,8 +829,8 @@
                   <span>• ${new Date(p.created_at).toLocaleDateString()}</span>
                   ${canDelete ? `<button class="danger" onclick="deletePost('${p.id}')">Delete</button>` : ''}
                 </div>
-                <div class="post-title">${escapeHtml(p.title)}</div>
-                ${p.body ? `<div class="post-body">${escapeHtml(p.body)}</div>` : ''}
+                <div class="post-title">${formatTextWithMentions(p.title)}</div>
+                ${p.body ? `<div class="post-body">${formatTextWithMentions(p.body)}</div>` : ''}
                 ${p.link ? `<a class="post-link" href="${escapeHtml(p.link)}" target="_blank" rel="noopener">${escapeHtml(p.link)}</a>` : ''}
                 <div>
                   <button class="secondary small" onclick="toggleThread('${p.id}')">
@@ -643,13 +861,13 @@
                             </span>
                             ${canDelComment ? `<button class="danger" onclick="deleteComment('${c.id}')">X</button>` : ''}
                           </div>
-                          <div>${escapeHtml(c.body)}</div>
+                          <div>${formatTextWithMentions(c.body)}</div>
                         </div>
                       `;
                     }).join('')}
                     ${(isFullAccount() && !isBanned(currentUser.id)) ? `
                       <div style="display:flex; gap:8px; margin-top:8px;">
-                        <input id="comment-input-${p.id}" type="text" placeholder="Write a reply..." maxlength="300" style="margin:0;" />
+                        <input id="comment-input-${p.id}" type="text" placeholder="Write a reply (use @username to tag)..." maxlength="300" style="margin:0;" />
                         <button class="small" onclick="submitComment('${p.id}')">Reply</button>
                       </div>
                     ` : `<div style="color:var(--muted); font-size:0.84rem; margin-top:6px;">Log in to reply.</div>`}
