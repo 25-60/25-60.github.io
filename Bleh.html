@@ -1,0 +1,25 @@
+<div id="vapidGenBox" class="card">
+  <h3 style="margin-top:0;">Temporary VAPID Key Generator</h3>
+  <button type="button" onclick="genVapidKeys()">Generate VAPID Keys</button>
+  <label style="display:block; margin-top:10px;">Public Key</label>
+  <input id="genPubKey" type="text" readonly />
+  <label>Private Key (put in Supabase Secret VAPID_PRIVATE_KEY only)</label>
+  <input id="genPrivKey" type="text" readonly />
+  <script>
+    function toB64Url(buf) {
+      return btoa(String.fromCharCode(...new Uint8Array(buf)))
+        .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+    async function genVapidKeys() {
+      const pair = await crypto.subtle.generateKey(
+        { name: 'ECDSA', namedCurve: 'P-256' },
+        true,
+        ['sign', 'verify']
+      );
+      const rawPub = await crypto.subtle.exportKey('raw', pair.publicKey);
+      const jwkPriv = await crypto.subtle.exportKey('jwk', pair.privateKey);
+      document.getElementById('genPubKey').value = toB64Url(rawPub);
+      document.getElementById('genPrivKey').value = jwkPriv.d;
+    }
+  </script>
+</div>
